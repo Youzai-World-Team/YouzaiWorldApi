@@ -1,43 +1,36 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { mapPlayerSourceLabel, type GameMapPlayer } from '#shared/game-map'
+import type { GameMapPlayer } from '#shared/game-map'
 
 const props = defineProps<{ players: GameMapPlayer[]; busy: boolean; error: string; dimension: string;
-  selected?: string; now: number; labelDimension: (id: string) => string }>()
+  selected?: string; warnings: string[]; sampledAt?: number; labelDimension: (id: string) => string }>()
 const emit = defineEmits<{ choose: [player: GameMapPlayer]; refresh: [] }>()
 const search = ref(''), currentOnly = ref(false), limit = ref(100)
-const filtered = computed(() => props.players.filter(player => (!currentOnly.value || player.dimension === props.dimension)
+const filtered = computed(() => props.players.filter(player => (!currentOnly.value || player.position?.dimension === props.dimension)
   && player.name.toLowerCase().includes(search.value.trim().toLowerCase())))
 watch([search, currentOnly, () => props.dimension], () => { limit.value = 100 })
 const exactTime = (time: number) => new Date(time).toLocaleString('zh-CN')
-function age(time: number) {
-  const minutes = Math.max(0, Math.floor((props.now - time) / 60_000))
-  if (!minutes) return '不到一分钟前'
-  if (minutes < 60) return `${minutes} 分钟前`
-  if (minutes < 1440) return `${Math.floor(minutes / 60)} 小时前`
-  return `${Math.floor(minutes / 1440)} 天前`
-}
 </script>
 
 <template>
   <details open class="map-players">
-    <summary>玩家最近位置 <span>{{ players.length }} 人</span></summary>
-    <p class="map-players-note">显示最近一次记录，不代表实时位置或在线状态；认证后、下线前及地图上传时更新。点击玩家可切换维度并定位。</p>
+    <summary>在线玩家 <span v-if="sampledAt && (players.length || !warnings.length)">{{ players.length }} 人</span></summary>
+    <p class="map-players-note">点击玩家可定位到其所在存档与维度。<template v-if="sampledAt"> 最近读取 {{ exactTime(sampledAt) }}。</template></p>
     <div class="map-players-controls">
       <label class="map-player-search">搜索玩家<input v-model="search" type="search" placeholder="输入玩家名" autocomplete="off"></label>
       <label><input v-model="currentOnly" type="checkbox">仅当前维度</label>
       <button type="button" :disabled="busy" @click="emit('refresh')">{{ busy ? '正在读取…' : '重读位置' }}</button>
     </div>
     <p v-if="error" class="map-players-error" role="alert">{{ error }}</p>
-    <p v-if="!players.length" class="map-players-note" role="status">{{ busy ? '正在读取玩家位置快照…' : error ? '暂时无法读取玩家位置。' : '尚无玩家位置记录。更新 Core 后，玩家认证或下次地图上传时会记录。' }}</p>
-    <p v-else-if="!filtered.length" class="map-players-note">没有符合条件的玩家位置。</p>
-    <div v-else class="map-player-list">
-      <button v-for="player in filtered.slice(0, limit)" :key="player.uuid" type="button" class="map-player"
-        :aria-pressed="selected === player.uuid" @click="emit('choose', player)">
+    <ul v-if="warnings.length" class="map-players-note" role="status"><li v-for="warning in warnings" :key="warning">{{ warning }}</li></ul>
+    <p v-if="!players.length && !warnings.length && !error" class="map-players-note" role="status">{{ !sampledAt ? '正在读取在线玩家…' : '当前没有在线玩家。' }}</p>
+    <p v-if="players.length && !filtered.length" class="map-players-note">没有符合条件的玩家。</p>
+    <div v-if="filtered.length" class="map-player-list">
+      <button v-for="player in filtered.slice(0, limit)" :key="player.name" type="button" class="map-player"
+        :aria-pressed="selected === player.name" :disabled="!player.position" @click="emit('choose', player)">
         <strong>{{ player.name }}</strong>
-        <span>{{ labelDimension(player.dimension) }} · X {{ Math.floor(player.x) }} · Y {{ Math.floor(player.y) }} · Z {{ Math.floor(player.z) }}</span>
-        <small>记录于 {{ exactTime(player.recorded_at) }}</small>
-        <small>{{ age(player.recorded_at) }} · {{ mapPlayerSourceLabel(player.source) }}</small>
+        <span v-if="player.position">{{ labelDimension(player.position.dimension) }} · X {{ Math.floor(player.position.x) }} · Y {{ Math.floor(player.position.y) }} · Z {{ Math.floor(player.position.z) }}</span>
+        <small v-else>面板未返回此玩家的坐标</small>
       </button>
     </div>
     <button v-if="filtered.length > limit" type="button" class="map-player-more" @click="limit += 100">显示更多（还有 {{ filtered.length - limit }} 人）</button>

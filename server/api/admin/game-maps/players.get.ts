@@ -1,9 +1,8 @@
-import { readGameMapPlayers, requirePagePermission } from '../../../utils/db'
-import { gameMapId } from '../../../utils/game-map-input'
+import { requirePagePermission } from '../../../utils/db'
+import { readPanelMapPlayers } from '../../../utils/elements-panel-map'
 
 export default defineEventHandler((event) => {
   requirePagePermission(event, 'game-maps', 'view')
   setResponseHeader(event, 'Cache-Control', 'private, no-store')
-  const query = getQuery(event)
-  return readGameMapPlayers(gameMapId(query.world), gameMapId(query.data_id))
+  return readPanelMapPlayers(getQuery(event).source)
 })

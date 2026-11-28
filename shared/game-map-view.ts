@@ -1,56 +1,12 @@
-import { MAP_CHUNK_LIMIT, MAP_OVERVIEW_SIDE, type GameMapOverviewCell } from './game-map'
+import { MAP_BLOCK_LIMIT, MAP_MAX_TILE, MAP_MIN_TILE, MAP_TILE_SIZE } from './game-map'
 
-export interface MapRectangle { minX: number; minZ: number; maxX: number; maxZ: number }
 export interface MapPoint { x: number; z: number }
-export const MAP_BLOCK_LIMIT = MAP_CHUNK_LIMIT * 16
-export const MAP_DETAIL_CHUNKS = 64
+export interface MapRectangle { minX: number; minZ: number; maxX: number; maxZ: number }
 
-/** 去掉已完整读取的范围，只请求新进入视口的条带；区块范围包含两端。 */
-export function uncoveredMapRectangles(view: MapRectangle, covered: MapRectangle[]): MapRectangle[] {
-  let remaining = [view]
-  for (const old of covered) {
-    const next: MapRectangle[] = []
-    for (const part of remaining) {
-      const left = Math.max(part.minX, old.minX), right = Math.min(part.maxX, old.maxX)
-      const top = Math.max(part.minZ, old.minZ), bottom = Math.min(part.maxZ, old.maxZ)
-      if (left > right || top > bottom) { next.push(part); continue }
-      if (part.minZ < top) next.push({ ...part, maxZ: top - 1 })
-      if (bottom < part.maxZ) next.push({ ...part, minZ: bottom + 1 })
-      if (part.minX < left) next.push({ minX: part.minX, maxX: left - 1, minZ: top, maxZ: bottom })
-      if (right < part.maxX) next.push({ minX: right + 1, maxX: part.maxX, minZ: top, maxZ: bottom })
-    }
-    remaining = next
-    // 范围过于碎片化时重新读取整张视口，避免发出大量小请求。
-    if (remaining.length > 24) return [view]
-    if (!remaining.length) break
-  }
-  return remaining
-}
-
-export function mapRectangleContains(rect: MapRectangle, x: number, z: number): boolean {
-  return x >= rect.minX && x <= rect.maxX && z >= rect.minZ && z <= rect.maxZ
-}
-
-/** 以二的幂划分区域，负坐标也使用向下取整；全存档总览至多 64×64 个区域。 */
-export function mapOverviewCellSize(bounds: MapRectangle): number {
-  let size = 1
-  const cells = () => Math.max(
-    Math.floor(bounds.maxX / size) - Math.floor(bounds.minX / size) + 1,
-    Math.floor(bounds.maxZ / size) - Math.floor(bounds.minZ / size) + 1,
-  )
-  while (cells() > MAP_OVERVIEW_SIDE) size *= 2
-  return size
-}
-
-/** 优先进入记录最密集的区域；返回真实瓦片的中心，避免落在外接矩形的空白中。 */
-export function mapOverviewFocus(cells: GameMapOverviewCell[]): MapPoint | null {
-  const cell = cells.reduce<GameMapOverviewCell | undefined>((best, value) => !best || value.count > best.count ? value : best, undefined)
-  return cell ? { x: cell.focus_x * 16 + 8, z: cell.focus_z * 16 + 8 } : null
-}
-
-export function mapFitScale(bounds: MapRectangle, width: number, height: number): number {
-  const minimum = Math.max(width, height) / ((MAP_DETAIL_CHUNKS - 2) * 16)
-  return Math.max(minimum, Math.min(4, width / ((bounds.maxX - bounds.minX + 3) * 16), height / ((bounds.maxZ - bounds.minZ + 3) * 16)))
+export function mapTileViewport(x: number, z: number, width: number, height: number, scale: number): MapRectangle {
+  const tile = (block: number) => Math.max(MAP_MIN_TILE, Math.min(MAP_MAX_TILE, Math.floor(block / MAP_TILE_SIZE)))
+  const halfWidth = width / (2 * scale), halfHeight = height / (2 * scale)
+  return { minX: tile(x - halfWidth), maxX: tile(x + halfWidth), minZ: tile(z - halfHeight), maxZ: tile(z + halfHeight) }
 }
 
 /** 双指的中点与距离同时变化时，保持手势开始时指下的世界坐标。 */

@@ -141,27 +141,15 @@
 
 ---
 
-### 11. 服务器地图（YouzaiWorldCore 联动）
+### 11. 服务器地图（ElementsPanel）
 
-后台「服务器地图」(`/game-maps`) 查看服务端上传的地形，默认定位到真实已记录区域，并记住上次浏览的存档、维度、图层、坐标和缩放。地表、洞穴与高度切片之间切换时保持 X、Z 和缩放；地下高度可使用滑条、上下层按钮或数值输入连续查看。支持拖动、滚轮／双指缩放、全屏、粘贴游戏坐标定位、选点复制坐标、光照与区块网格，跟随现有明暗主题。轻量区域总览覆盖整个存档，点击已记录区域即可定位。地标与最近位置按后台账户保存在当前浏览器，不上传到 Minecraft。使用 `game-maps` 页面查看权限，未登录用户无法访问地图接口。
+在站点设置中配置 ElementsPanel 地址、ApiKey 和管理实例。面板与节点需安装支持存档地图的 `mc-tools` 插件，ApiKey 需有该实例的读取权限。YZApi 通过服务端调用面板的 `GET /api/mc-tools/map/{worlds,tile,players}`，浏览器使用同源的 `/api/admin/game-maps`、`/api/admin/game-maps/tiles` 和 `/api/admin/game-maps/players`，要求登录并具有 `game-maps` 查看权限。面板密钥保留在 YZApi 服务端。
 
-玩家最近位置列表显示名称、维度、XYZ、记录时间和采集时机，可搜索玩家、筛选当前维度，点击列表或地图标记定位并复制真实玩家坐标。Core 在认证恢复位置后的首个 Tick、离开前（含主动登出）及每次地图上传时保存快照；失败保留本地待上传记录，重启可补传。位置快照按存档隔离，仅向具有地图查看权限的后台提供，独立于服内玩家之间的位置共享。页面每 15 秒检查位置变化，不推断实时位置或在线状态；位置变化不会使地形缓存失效。
+地图在当前视口按需加载 128×128 方块的地表瓦片，支持存档及维度切换、平移、缩放、全屏、返回出生点、坐标定位和区块网格。地标与浏览位置随后台账户保存在当前浏览器。「刷新地图」重新读取面板存档列表和当前区域。
 
-浏览器缓存最多 4096 个瓦片及已读取的空白范围，平移时补读新进入视口的区域，加载期间保留已显示地形；光照在本地重新绘制。页面每 15 秒自动检查同步状态，显示快照距今时间与上传停顿，并提供无数据时的排查步骤。「重读快照」只读取已上传数据；「请求服务器上传」使用下述站点设置细分权限，通过已绑定的管理实例发送固定命令，不等于上传已经完成。
+侧栏每 5 秒读取面板提供的在线玩家名、维度与 XYZ。点击有坐标的玩家可定位并复制坐标。Java 版的实时位置依赖节点能通过 RCON 取得玩家数据；警告和缺失坐标会直接显示。YZApi 为只读调用。
 
-Core 从 Minecraft 区块文件生成地图，通过现有 HMAC 网桥按修订号增量上传。默认每次成功后 48 小时上传，可在 Core 服务端地图 SQLite 的 `settings`（`scope=server`）修改 `upload_interval_minutes` 并重载。首次约 60 秒后尝试，失败十分钟后重试，重启保留游标。沿用 `api_module.base_url/server_key`；地图 `api_upload` 和 `capture_underground` 默认开启，管理员可执行 `/yzwc map upload`。
-
-上传接口 `POST /api/game/maps/upload` 使用版本 2、来源 `minecraft_chunk_storage` 的 `begin/tiles/complete` 会话；会话携带修订上界，瓦片携带单调修订号，每批最多 128 个 16×16 瓦片。每个瓦片含 RGBA、高度和光照共 1792 字节（Base64 传输）。世界 UUID、维度、图层、高度及区块坐标共同定位瓦片。SQLite 的 `game_map_v2_worlds/game_map_v2_dimensions/game_map_v2_tiles/game_map_v2_layers` 保存地形、范围和同步进度，`game_map_v2_players` 保存最新玩家快照，`game_map_v2_player_resets` 保留清空时间边界；事务与批次校验防止重复计数和部分批次写入。中断的同步保留原数据，只有 complete 推进成功修订号和时间；新建地图库要求全量补传。本次直接使用新表，不迁移或转换旧地图数据；Core 与 API 需配套更新。
-
-Minecraft 服务端在后台读取已保存的完整区块 NBT，扫描已有区域文件并监听区块保存，生成地表、顶板及每 8 格洞穴/固定高度切片；已查看的自定义高度也随区块修改更新。历史已保存区域可直接回填，不强制加载或生成世界，上传数据不来自玩家客户端。网页显示采样快照而非实时三维世界。私人路径点、绘图及玩家实时位置不上传。
-
-玩家位置使用独立 HMAC 接口 `POST /api/game/maps/players`：`version=2`、`source=minecraft_server`、`world_id`、地图 `begin` 返回的 `data_id`，以及 `players` 数组；每项包含 `uuid/name/dimension/x/y/z/recorded_at/source`，时间为 Unix 毫秒，采集时机为 `login/logout/upload`。每批最多 256 人，每存档保留最近 4096 位玩家；同一玩家的旧时间戳与重复请求不覆盖新位置。未开始地图同步时，Core 保留本地快照，取得数据标识后补传。
-
-只读接口为 `GET /api/admin/game-maps`、`GET /api/admin/game-maps/tiles`、`GET /api/admin/game-maps/overview` 和 `GET /api/admin/game-maps/players`（携带 `world/data_id`）。API 视口至多 256×256 区块、每页 256 个瓦片；前端细节视口限制为约 64×64 区块，完整存档通过至多 64×64 个区域的总览导航。前端逐页绘制，切换视口取消旧请求。后台最多 64 个存档，每存档最多 200 万图层区块，达到上限整批拒绝并保留原地图；备份沿用完整 SQLite 数据备份。
-
-**重置存档后的地图清理**：站点设置「服务器地图数据」可清空指定存档或全部 API 地图，随后请求重新上传。独立功能权限为 `settings-game-maps`，普通管理员默认隐藏，初始管理员默认可用；可在权限管理中授权，但仍需站点设置编辑权限。清空前确认范围，接口在事务中复核地图数据身份，删除瓦片、图层、维度、玩家位置和同步游标，使在途旧会话失效；同时保留清空时间边界，拒绝重新补回清空前的玩家记录；下次 Core `begin` 返回 `full_required=true`。同 UUID 存档重新上传也会获得新的 `data_id`，浏览器中的旧缓存、地标和位置随之失效。已绑定且运行中的 MCSManager 管理实例会收到 `yzwc map upload`；未绑定、未运行或发送失败时明确显示等待状态与手动上传步骤。请先完成 Minecraft 存档重置并切换到新存档，再清理 API 中的旧地图。清理和上传请求写入审计日志。
-
-隔离检查：`node scripts/check-map-protocol.mjs`（上传、玩家快照、总览、清空及事务）与 `node scripts/check-map-view.mjs`（定位、缓存、手势、位置记忆与权限）；生产静态验证仍使用 `pnpm build`。
+升级后启动 YZApi 会删除旧地图上传表和重置状态。可运行 `node scripts/check-map-view.mjs` 进行隔离检查，再用 `pnpm build` 验证生产构建。
 
 ## 🔐 模组对接：HMAC 签名规范
 

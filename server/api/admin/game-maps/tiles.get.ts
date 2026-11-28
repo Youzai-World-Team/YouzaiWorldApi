@@ -1,8 +1,8 @@
-import { readGameMapTiles, requirePagePermission } from '../../../utils/db'
-import { parseMapViewport } from '../../../utils/game-map-input'
+import { requirePagePermission } from '../../../utils/db'
+import { readPanelMapTile } from '../../../utils/elements-panel-map'
 
 export default defineEventHandler((event) => {
   requirePagePermission(event, 'game-maps', 'view')
   setResponseHeader(event, 'Cache-Control', 'private, no-store')
-  return readGameMapTiles(parseMapViewport(getQuery(event)))
+  return readPanelMapTile(getQuery(event))
 })
