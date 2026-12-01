@@ -81,12 +81,6 @@ const resolvedImage = computed(() => webAssetUrl(props.image || DEFAULT_EMPTY_ST
   line-height: 1.6;
 }
 
-:global(:root[data-theme='dark']) .empty-state__image {
-  padding: 6px;
-  border-radius: 8px;
-  background: #f7faf4;
-}
-
 @media (max-width: 640px) {
   .empty-state {
     min-height: 220px;

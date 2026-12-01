@@ -1327,3 +1327,15 @@ body .api-redesign-page :is(.chat-page .card, .mail-page .card, .domain-mail-pag
 body .api-redesign-page.audit-page .page-title::before {
   content: none;
 }
+
+/*
+ * 空状态插图在深色主题下需要浅色底衬托，否则透明 SVG 在深色背景上几乎看不清。
+ * 必须写在全局样式里：组件 scoped 样式中的 :global(:root[data-theme='dark']) .empty-state__image
+ * 会被 Vue 编译裁剪成 :root[data-theme='dark']，等于给整个 html 套上白底和 6px 内边距，
+ * 表现为页面四周出现一圈浅色描边。
+ */
+:root[data-theme='dark'] .empty-state__image {
+  padding: 6px;
+  border-radius: 8px;
+  background: #f7faf4;
+}
