@@ -107,6 +107,8 @@ A complete account system for offline-mode Minecraft servers, consumed by the Yo
 | `/api/downloads` | Download projects (modpacks / mods: name / URL / version / description), managed from the dashboard |
 | `/api/chat*` | Website chat: guests post behind Turnstile (nickname 2–16 chars, content 2–200 chars, 5 messages / minute, latest 500 retained); game players speak with account login (role badge + avatar); admins moderate / delete / clear; IP geolocation cached 7 days by hash |
 
+Game chat is archived separately by the Core server using HMAC. The backend chat page provides history filters, search, pagination and copying; whispers and directed/client notices require the separate `chat-game-private` permission. See [game chat archival](docs/GAME_CHAT.md).
+
 ### Core Title-Screen Announcement
 
 - Open **Core 公告** in the dashboard to edit the title, optional subtitle and plain-text paragraphs with a live preview. Enable the online announcement and save to publish. Disabling and saving restores Core's built-in localized announcement while retaining the draft.

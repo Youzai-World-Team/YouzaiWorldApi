@@ -196,6 +196,16 @@ export const ADMIN_FEATURE_DEFINITIONS: AdminFeatureDefinition[] = [
     availableLevels: ['hidden', 'edit'],
   },
   {
+    key: 'chat-game-records', label: '聊天区：查看游戏记录', icon: 'history',
+    description: '允许查看、筛选和搜索服务端同步的公开游戏聊天记录。',
+    parentKey: 'chat', pageKey: 'chat', defaultLevel: 'view', availableLevels: ['hidden', 'view'],
+  },
+  {
+    key: 'chat-game-private', label: '聊天区：查看私信及受限记录', icon: 'lock',
+    description: '允许查看游戏私信、定向消息及客户端本机通知，默认隐藏。',
+    parentKey: 'chat', pageKey: 'chat', defaultLevel: 'hidden', availableLevels: ['hidden', 'view'],
+  },
+  {
     key: 'chat-moderate',
     label: '聊天区：管理消息',
     icon: 'delete_sweep',

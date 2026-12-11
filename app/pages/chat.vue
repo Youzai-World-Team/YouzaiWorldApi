@@ -275,6 +275,8 @@ async function confirmClear() {
       <EmptyState v-else-if="messages.length === 0" image="/images/empty-live-support.svg">暂无留言记录</EmptyState>
     </div>
 
+    <GameChatHistory />
+
     <md-dialog ref="composeDialog" :open="composeOpen" @closed="onComposeClosed">
       <div slot="headline">新增消息</div>
       <div slot="content">

@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
+import { normalizeGameChatBatch, type GameChatRecord, type GameChatGroup } from '#shared/game-chat'
 import { DEFAULT_CORE_ANNOUNCEMENT, validateCoreAnnouncementContent, type CoreAnnouncement, type CoreAnnouncementContent,
   type PublicCoreAnnouncement } from '#shared/core-announcement'
 import {
@@ -388,6 +389,23 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS chat_messages_created_idx ON chat_messages (created_at);
   CREATE INDEX IF NOT EXISTS chat_messages_ip_idx ON chat_messages (ip_hash, created_at);
+  CREATE TABLE IF NOT EXISTS game_chat_records (
+    id TEXT PRIMARY KEY,
+    server_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    visibility TEXT NOT NULL,
+    sender_uuid TEXT NOT NULL,
+    sender_name TEXT NOT NULL,
+    recipients_json TEXT NOT NULL,
+    content TEXT NOT NULL,
+    occurred_at INTEGER NOT NULL,
+    world TEXT NOT NULL,
+    received_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS game_chat_time_idx ON game_chat_records (occurred_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS game_chat_visibility_idx ON game_chat_records (visibility, occurred_at DESC);
+  CREATE INDEX IF NOT EXISTS game_chat_sender_idx ON game_chat_records (sender_uuid, occurred_at DESC);
   CREATE TABLE IF NOT EXISTS chat_player_sessions (
     token TEXT PRIMARY KEY,
     username TEXT NOT NULL,
@@ -2622,6 +2640,64 @@ export interface ChatMessage {
 export interface AdminChatMessage extends ChatMessage {
   // 只暴露 IP 哈希前缀，便于后台辨认惯犯，同时不还原真实 IP。
   ipTag: string
+}
+
+/** 游戏聊天批量归档：消息 ID 幂等，重试不会产生重复记录。 */
+export function archiveGameChatBatch(value: unknown): { accepted: number; inserted: number } {
+  let records: GameChatRecord[]
+  try { records = normalizeGameChatBatch(value) }
+  catch (error) { throw createError({ statusCode: 400, statusMessage: (error as Error).message }) }
+  let inserted = 0
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    for (const record of records) {
+      const result = run(`INSERT OR IGNORE INTO game_chat_records
+        (id, server_id, kind, origin, visibility, sender_uuid, sender_name, recipients_json, content, occurred_at, world, received_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, record.id, record.serverId, record.kind, record.origin,
+      record.visibility, record.senderUuid, record.senderName, JSON.stringify(record.recipients), record.content,
+      record.occurredAt, record.world, Date.now())
+      inserted += Number(result.changes)
+    }
+    db.exec('COMMIT')
+  } catch (error) { db.exec('ROLLBACK'); throw error }
+  return { accepted: records.length, inserted }
+}
+
+function mapGameChatRecord(row: Record<string, unknown>): GameChatRecord {
+  return {
+    id: String(row.id), serverId: String(row.server_id), kind: row.kind as GameChatRecord['kind'],
+    origin: row.origin as GameChatRecord['origin'], visibility: row.visibility as GameChatRecord['visibility'],
+    senderUuid: String(row.sender_uuid), senderName: String(row.sender_name), recipients: JSON.parse(String(row.recipients_json)),
+    content: String(row.content), occurredAt: Number(row.occurred_at), world: String(row.world),
+  }
+}
+
+/** 查询和总数共用权限过滤，受限记录不会通过统计或分页泄露。 */
+export function listGameChatRecords(query: {
+  group?: GameChatGroup; player?: string; search?: string; from?: number; to?: number;
+  serverId?: string; page?: number; pageSize?: number
+}, canViewPrivate: boolean) {
+  const conditions = ['1 = 1']
+  const values: (string | number)[] = []
+  if (!canViewPrivate) conditions.push("visibility = 'public'")
+  if (query.group === 'event') conditions.push("kind IN ('game','advancement','join','death','leave')")
+  else if (query.group && query.group !== 'all') { conditions.push('kind = ?'); values.push(query.group) }
+  const like = (value: string) => `%${value.replace(/[\\%_]/g, '\\$&')}%`
+  if (query.player) {
+    conditions.push("(sender_name LIKE ? ESCAPE '\\' OR sender_uuid = ? OR EXISTS (SELECT 1 FROM json_each(recipients_json) WHERE json_extract(value, '$.name') LIKE ? ESCAPE '\\' OR json_extract(value, '$.uuid') = ?))")
+    values.push(like(query.player), query.player, like(query.player), query.player)
+  }
+  if (query.search) { conditions.push("content LIKE ? ESCAPE '\\'"); values.push(like(query.search)) }
+  if (query.serverId) { conditions.push('server_id = ?'); values.push(query.serverId) }
+  if (query.from) { conditions.push('occurred_at >= ?'); values.push(query.from) }
+  if (query.to) { conditions.push('occurred_at <= ?'); values.push(query.to) }
+  const where = conditions.join(' AND ')
+  const page = Math.max(1, Math.min(1_000_000, Math.trunc(query.page || 1)))
+  const pageSize = Math.max(1, Math.min(100, Math.trunc(query.pageSize || 50)))
+  const total = Number(get(`SELECT COUNT(*) AS total FROM game_chat_records WHERE ${where}`, ...values)?.total || 0)
+  const records = all(`SELECT * FROM game_chat_records WHERE ${where} ORDER BY occurred_at DESC, id DESC LIMIT ? OFFSET ?`,
+    ...values, pageSize, (page - 1) * pageSize).map(mapGameChatRecord)
+  return { records, total, page, pageSize, canViewPrivate }
 }
 
 export function chatIpHash(ip: string): string {

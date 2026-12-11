@@ -218,6 +218,8 @@ GitHub Release 发布 → `release.yml`：`pnpm install --frozen-lockfile` → `
 
 ---
 
+游戏聊天归档补充：`shared/game-chat.ts` 校验独立归档协议，`POST /api/game/chat/archive` 复用 HMAC 中间件；表与查询集中在 `db.ts` 的 `game_chat_records`。后台 `GameChatHistory.vue` 嵌入聊天区，`chat-game-records` 控制查看，`chat-game-private` 控制受限记录；结果和总数均过滤。`node tools/verify-game-chat.mjs` 使用临时数据目录运行 34 项断言。详见 `docs/GAME_CHAT.md`。
+
 ## 6. 架构说明
 
 ### 6.1 三类调用方
