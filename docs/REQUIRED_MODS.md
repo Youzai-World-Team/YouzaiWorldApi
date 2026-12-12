@@ -5,7 +5,7 @@
 ## 上传与发布
 
 1. 上传不超过 2 MiB、格式版本 1、game 为 minecraft 的 `modrinth.index.json`；最多 1000 条 index 文件。
-2. 仅纳入 JSON 中存在非空 `downloads` 下载条目的在线模组；缺失、空或没有有效字符串下载条目的项直接忽略，不显示为待剔除项，也不进入客户端检查。旧预览和已发布快照中的无下载条目同样在读取时过滤。只处理 `mods/` 下的顶层 `.jar`；资源包、着色器、overrides 和配置路径作基本过滤。下载地址限 HTTPS 的 `cdn.modrinth.com`、`edge.forgecdn.net`、`mediafilez.forgecdn.net`，拒绝凭据、端口、查询、片段、任意域名和重定向。
+2. 仅纳入 JSON 中存在非空 `downloads` 下载条目的在线模组；缺失、空或没有有效字符串下载条目的项直接忽略，不显示为待剔除项，也不进入客户端检查。旧预览和已发布快照中的无下载条目同样在读取时过滤。只处理 `mods/` 下的顶层 `.jar`；资源包、着色器、overrides 和配置路径作基本过滤。下载地址限 HTTPS 的 `cdn.modrinth.com`、`edge.forgecdn.net`、`mediafilez.forgecdn.net`，拒绝凭据、端口、查询、片段和任意域名。支持标准 301/302/303/307/308 重定向，每一跳仍须是受信任的 HTTPS CDN 地址，最多跟随五次；Modrinth 元数据 API 仅允许同源跳转。
 3. 优先通过整包哈希反查 Modrinth 获取项目、名称、作者及图标，再使用经过 index 哈希/大小校验的 jar 中 `fabric.mod.json` 作为 id/version 最终基准。平台增强不可用时仍可下载 jar 解析；不依赖中文标签或下载文件名识别模组。
 4. 同 id 多版本精确选择较高语义版本；无法精确排序时返回可读错误，要求清理 index。同版本不同哈希拒绝发布歧义内容。Core 本身固定排除。
 5. 上传预览展示名称、Fabric id、作者、旧版本 → 新版本、新增/变化/未变化/移除状态。勾选表示剔除。无法解析或非 Fabric jar 默认为剔除，并展示原因；不能取消剔除后发布这些错误项。
@@ -38,6 +38,8 @@ HTTP 下载有完整响应超时、文件体积上限和流式 Fabric 元数据�
 
 ```bash
 node scripts/check-required-mods.mjs
+# 重放 epherolib/cupboard 的真实 Forge 302 与原始 jar
+node scripts/check-required-mods-redirects.mjs --index <index路径> --mods <原始jar目录>
 pnpm build
 ```
 

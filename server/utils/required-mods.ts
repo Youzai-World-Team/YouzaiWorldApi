@@ -14,6 +14,8 @@ const MAX_ENTRIES = 1000
 const MAX_JAR_BYTES = 256 * 1024 * 1024
 const MAX_METADATA_BYTES = 1024 * 1024
 const TIMEOUT_MS = 30_000
+const MAX_REDIRECTS = 5
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 const DOWNLOAD_HOSTS = new Set(['cdn.modrinth.com', 'edge.forgecdn.net', 'mediafilez.forgecdn.net'])
 const USER_AGENT = 'YouzaiWorldApi/required-mods (https://mcyzw.top)'
 const ID_PATTERN = /^[a-z][a-z0-9_-]{1,63}$/
@@ -28,28 +30,55 @@ export function requiredDownloadUrl(value: unknown): URL {
   return url
 }
 
+/** 只跟随受信任源之间的重定向，所有跳转共享完整响应超时。 */
 async function fetchBytes(url: string, limit: number): Promise<Buffer> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS), redirect: 'error', headers: { 'User-Agent': USER_AGENT } })
-  if (!response.body) throw error(`平台请求失败（HTTP ${response.status}）`)
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
-  let size = 0
-  try {
-    if (!response.ok) throw error(`平台请求失败（HTTP ${response.status}）`)
-    if (Number(response.headers.get('content-length') || 0) > limit) throw error('平台文件超过大小限制')
-    for (;;) {
-      const part = await reader.read()
-      if (part.done) break
-      size += part.value.length
-      if (size > limit) throw error('平台文件超过大小限制')
-      chunks.push(part.value)
+  const initial = new URL(url)
+  const signal = AbortSignal.timeout(TIMEOUT_MS)
+  let current = initial
+  for (let redirects = 0; ; redirects++) {
+    const response = await fetch(current.href, { signal, redirect: 'manual', headers: { 'User-Agent': USER_AGENT } })
+    if (REDIRECT_STATUSES.has(response.status)) {
+      const location = response.headers.get('location')
+      await discardResponseBody(response)
+      if (redirects >= MAX_REDIRECTS) throw error('平台重定向次数超过限制')
+      if (!location) throw error('平台重定向缺少目标地址')
+      let next: URL
+      try { next = new URL(location, current) } catch { throw error('平台重定向地址无效') }
+      if (initial.hostname === 'api.modrinth.com') {
+        if (next.origin !== initial.origin || next.username || next.password || next.hash) throw error('平台 API 重定向超出受信任来源')
+      } else requiredDownloadUrl(next.href)
+      current = next
+      continue
     }
-  } finally {
-    try { await reader.cancel() } catch { /* 传输中断不能覆盖原始下载错误 */ }
-    reader.releaseLock()
+    if (!response.body) throw error(`平台请求失败（HTTP ${response.status}）`)
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let size = 0
+    try {
+      if (!response.ok) throw error(`平台请求失败（HTTP ${response.status}）`)
+      if (Number(response.headers.get('content-length') || 0) > limit) throw error('平台文件超过大小限制')
+      for (;;) {
+        const part = await reader.read()
+        if (part.done) break
+        size += part.value.length
+        if (size > limit) throw error('平台文件超过大小限制')
+        chunks.push(part.value)
+      }
+    } finally {
+      try { await reader.cancel() } catch { /* 传输中断不能覆盖原始下载错误 */ }
+      reader.releaseLock()
+    }
+    return Buffer.concat(chunks)
   }
-  return Buffer.concat(chunks)
 }
+
+async function discardResponseBody(response: Response): Promise<void> {
+  if (!response.body) return
+  const reader = response.body.getReader()
+  try { await reader.cancel() } catch { /* 重定向响应的取消失败不影响目标验证 */ }
+  finally { reader.releaseLock() }
+}
+
 async function platformJson(endpoint: string): Promise<any> {
   return JSON.parse((await fetchBytes(`https://api.modrinth.com/v2/${endpoint}`, 4 * 1024 * 1024)).toString('utf8'))
 }
