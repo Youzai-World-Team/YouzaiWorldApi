@@ -21,7 +21,8 @@ const fakeFetch = async url => {
   return new Response(response, { headers: { 'content-length': String(Buffer.byteLength(response)) } })
 }
 const parserSource = read('server/utils/required-mods.ts').replace(/^import .*\n/gm, '')
-const parser = new Function('createHash', 'fs', 'path', 'JSZip', 'createError', 'dataDir', 'fetch', `${shared}${strip(parserSource)}; return { parseRequiredIndex, requiredDownloadUrl, verifyNewerRequiredMod, readFabricJar }`)(createHash, fs, path, JSZip, createError, directory, fakeFetch)
+const parserFactory = new Function('createHash', 'fs', 'path', 'JSZip', 'createError', 'dataDir', 'fetch', `${shared}${strip(parserSource)}; return { parseRequiredIndex, requiredDownloadUrl, verifyNewerRequiredMod, readFabricJar, fetchBytes }`)
+const parser = parserFactory(createHash, fs, path, JSZip, createError, directory, fakeFetch)
 const indexFile = async (id, version, filename = `${id}.jar`, indexPath = `[中文标签] ${id}.jar`) => {
   const bytes = await jar(id, version), hash = createHash('sha512').update(bytes).digest('hex')
   const url = `https://cdn.modrinth.com/data/project/versions/${version}/${encodeURIComponent(filename)}`
@@ -33,6 +34,19 @@ let checks = 0
 const check = async (name, action) => { await action(); checks++; process.stdout.write(`✓ ${name}\n`) }
 let db
 try {
+  await check('HTTP 错误与响应头超限均释放响应体，取消失败保留原始错误', async () => {
+    for (const [ok, size, cancellationFails] of [[false, 0, false], [true, 100, false], [false, 0, true]]) {
+      let cancelled = 0, released = 0, reads = 0
+      const reader = { read: async () => { reads++; return { done: true } },
+        cancel: async () => { cancelled++; if (cancellationFails) throw new Error('取消失败') },
+        releaseLock: () => { released++ } }
+      const boundary = parserFactory(createHash, fs, path, JSZip, createError, directory,
+        async () => ({ ok, status: 503, headers: { get: () => String(size) }, body: { getReader: () => reader } }))
+      await assert.rejects(() => boundary.fetchBytes('https://cdn.modrinth.com/a.jar', 10),
+        error => error.message === (ok ? '平台文件超过大小限制' : '平台请求失败（HTTP 503）'))
+      assert.equal(cancelled, 1); assert.equal(released, 1); assert.equal(reads, 0)
+    }
+  })
   const first = await indexFile('real_mod', '1.0.0', 'wrong-name-999.jar')
   const next = await indexFile('real_mod', '1.2.0', 'updated.jar')
   const optional = await indexFile('optional_mod', '2.0.0')

@@ -30,12 +30,13 @@ export function requiredDownloadUrl(value: unknown): URL {
 
 async function fetchBytes(url: string, limit: number): Promise<Buffer> {
   const response = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS), redirect: 'error', headers: { 'User-Agent': USER_AGENT } })
-  if (!response.ok || !response.body) throw error(`平台请求失败（HTTP ${response.status}）`)
-  if (Number(response.headers.get('content-length') || 0) > limit) throw error('平台文件超过大小限制')
+  if (!response.body) throw error(`平台请求失败（HTTP ${response.status}）`)
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
   let size = 0
   try {
+    if (!response.ok) throw error(`平台请求失败（HTTP ${response.status}）`)
+    if (Number(response.headers.get('content-length') || 0) > limit) throw error('平台文件超过大小限制')
     for (;;) {
       const part = await reader.read()
       if (part.done) break
@@ -43,7 +44,10 @@ async function fetchBytes(url: string, limit: number): Promise<Buffer> {
       if (size > limit) throw error('平台文件超过大小限制')
       chunks.push(part.value)
     }
-  } finally { await reader.cancel() }
+  } finally {
+    try { await reader.cancel() } catch { /* 传输中断不能覆盖原始下载错误 */ }
+    reader.releaseLock()
+  }
   return Buffer.concat(chunks)
 }
 async function platformJson(endpoint: string): Promise<any> {
