@@ -265,6 +265,8 @@ async function confirmDelete() {
       <article class="summary-item summary-item--neutral"><span class="summary-icon"><md-icon>event</md-icon></span><div><strong>{{ latestRelease }}</strong><span>最近发布时间</span></div></article>
     </div>
 
+    <RequiredModsManager />
+
     <section class="card catalog-card">
       <div class="card-head">
         <div><span class="section-overline">客户端目录</span><h2 class="card-title">程序列表</h2></div>

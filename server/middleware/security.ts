@@ -56,7 +56,9 @@ export default defineEventHandler((event) => {
   const contentLength = Number(contentLengthHeader || 0)
   // multipart 还包含边界和字段头；实际图片仍由上传接口限制为 2 MiB。
   const path = event.path.split('?')[0] || event.path
-  const maxBytes = path === '/api/upload'
+  const maxBytes = path === '/api/admin/required-mods/parse'
+    ? 2 * 1024 * 1024 + 64 * 1024
+    : path === '/api/upload'
     ? 2 * 1024 * 1024 + 64 * 1024
     : path === '/api/admin/domain-mails/send'
       // 包含最多 10 MiB 附件的 Base64 编码及转义后的 HTML。

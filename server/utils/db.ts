@@ -1,3 +1,5 @@
+import { hasRequiredModDownloads } from '#shared/required-mods'
+import type { RequiredModEntry, RequiredModsSnapshot, RequiredModsDraft } from '#shared/required-mods'
 import { DatabaseSync } from 'node:sqlite'
 import { normalizeGameChatBatch, type GameChatRecord, type GameChatGroup } from '#shared/game-chat'
 import { DEFAULT_CORE_ANNOUNCEMENT, validateCoreAnnouncementContent, type CoreAnnouncement, type CoreAnnouncementContent,
@@ -6463,4 +6465,85 @@ export async function migrateFromJson() {
   for (const file of ['config.json', 'sessions.json', 'login-history.json', 'activities.json', 'donors.json', 'bans.json', 'updates.json']) {
     await fs.rm(path.join(dataDir, file), { force: true }).catch(() => {})
   }
+}
+
+// ===== 必需模组清单：预览、勾选记忆与原子发布 =====
+const REQUIRED_MODS_KEY = 'required_mods.published'
+const REQUIRED_DRAFT_KEY = 'required_mods.draft'
+const REQUIRED_UPLOAD_KEY = 'required_mods.last_upload'
+const REQUIRED_EXCLUSIONS_KEY = 'required_mods.exclusions'
+const REQUIRED_DRAFT_TTL_MS = 24 * 60 * 60 * 1000
+
+export function getRequiredModsSnapshot(): RequiredModsSnapshot {
+  const stored = getSetting(REQUIRED_MODS_KEY)
+  const snapshot: RequiredModsSnapshot = stored ? JSON.parse(stored) : { revision: '', minecraft: '', publishedAt: '', entries: [] }
+  return { ...snapshot, entries: snapshot.entries.filter(hasRequiredModDownloads) }
+}
+
+export function getRequiredModsDraft(): RequiredModsDraft | null {
+  const stored = getSetting(REQUIRED_DRAFT_KEY)
+  if (!stored) return null
+  const draft: RequiredModsDraft = JSON.parse(stored)
+  return Date.now() - Date.parse(draft.publishedAt) <= REQUIRED_DRAFT_TTL_MS
+    ? { ...draft, entries: draft.entries.filter(hasRequiredModDownloads) } : null
+}
+
+export function saveRequiredModsDraft(minecraft: string, entries: RequiredModEntry[], baselineRevision: string): RequiredModsDraft {
+  entries = entries.filter(hasRequiredModDownloads)
+  const baseline = getRequiredModsSnapshot()
+  if (baseline.revision !== baselineRevision) throw createError({ statusCode: 409, statusMessage: '解析期间清单已变更，请重新上传' })
+  const remembered = new Set<string>(JSON.parse(getSetting(REQUIRED_EXCLUSIONS_KEY) || '[]'))
+  // 差分基线是上一次成功上传，公开接口则始终使用已发布快照。
+  const uploaded = getSetting(REQUIRED_UPLOAD_KEY)
+  const comparison: RequiredModsSnapshot = uploaded ? JSON.parse(uploaded) : baseline
+  const previous = new Map(comparison.entries.filter(hasRequiredModDownloads).map(entry => [entry.key, entry]))
+  const currentKeys = new Set(entries.map(entry => entry.key))
+  const result = entries.map(entry => {
+    const old = previous.get(entry.key)
+    return { ...entry, excluded: entry.excluded || remembered.has(entry.name), previousVersion: old?.version || '',
+      change: !old ? 'added' as const : old.version !== entry.version || old.hash !== entry.hash ? 'changed' as const : 'unchanged' as const }
+  })
+  for (const old of comparison.entries.filter(hasRequiredModDownloads)) if (!currentKeys.has(old.key)) result.push({ ...old, change: 'removed', previousVersion: old.version, excluded: true })
+  const draft: RequiredModsDraft = { token: randomUUID(), baselineRevision, revision: '', minecraft, publishedAt: new Date().toISOString(), entries: result }
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    if (getRequiredModsSnapshot().revision !== baselineRevision) throw createError({ statusCode: 409, statusMessage: '清单已变更，请重新上传' })
+    setSetting(REQUIRED_DRAFT_KEY, JSON.stringify(draft))
+    setSetting(REQUIRED_UPLOAD_KEY, JSON.stringify({ minecraft, entries, publishedAt: draft.publishedAt, revision: draft.token }))
+    db.exec('COMMIT')
+  } catch (cause) { db.exec('ROLLBACK'); throw cause }
+  return draft
+}
+
+export function publishRequiredModsDraft(token: unknown, excludedKeys: unknown): RequiredModsSnapshot {
+  const draft = getRequiredModsDraft()
+  if (!draft || typeof token !== 'string' || draft.token !== token) throw createError({ statusCode: 409, statusMessage: '上传预览已过期或被替换，请重新上传' })
+  if (getRequiredModsSnapshot().revision !== draft.baselineRevision) throw createError({ statusCode: 409, statusMessage: '清单已被其他管理员发布，请重新上传' })
+  if (!Array.isArray(excludedKeys) || excludedKeys.length > 1000 || excludedKeys.some(key => typeof key !== 'string')) throw createError({ statusCode: 400, statusMessage: '剔除项格式无效' })
+  const excluded = new Set<string>(excludedKeys)
+  if ([...excluded].some(key => !draft.entries.some(entry => entry.key === key))) throw createError({ statusCode: 400, statusMessage: '剔除项不在上传预览中' })
+  const entries = draft.entries.filter(entry => entry.change !== 'removed').map(entry => ({ ...entry, excluded: excluded.has(entry.key) }))
+  if (entries.some(entry => !entry.excluded && (entry.error || !entry.name))) throw createError({ statusCode: 400, statusMessage: '解析失败的条目必须勾选剔除后才能发布' })
+  const targets = entries.filter(entry => !entry.excluded).map(entry => entry.filename.toLowerCase())
+  if (new Set(targets).size !== targets.length) throw createError({ statusCode: 400, statusMessage: '必需模组目标文件名冲突，请勾选剔除冲突项' })
+  const remembered = new Set<string>(JSON.parse(getSetting(REQUIRED_EXCLUSIONS_KEY) || '[]'))
+  for (const entry of entries) if (entry.name) { if (entry.excluded) remembered.add(entry.name); else remembered.delete(entry.name) }
+  const snapshot: RequiredModsSnapshot = { revision: randomUUID(), minecraft: draft.minecraft, publishedAt: new Date().toISOString(), entries }
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    // 在 SQLite 写锁内再次核对，避免多个 Nitro 进程并发覆盖清单与剔除记忆。
+    if (getRequiredModsSnapshot().revision !== draft.baselineRevision || getRequiredModsDraft()?.token !== draft.token)
+      throw createError({ statusCode: 409, statusMessage: '上传预览或已发布清单发生变化，请重新上传' })
+    setSetting(REQUIRED_MODS_KEY, JSON.stringify(snapshot))
+    setSetting(REQUIRED_EXCLUSIONS_KEY, JSON.stringify([...remembered]))
+    deleteSetting(REQUIRED_DRAFT_KEY)
+    db.exec('COMMIT')
+  } catch (cause) { db.exec('ROLLBACK'); throw cause }
+  return snapshot
+}
+
+export function listPublicRequiredMods() {
+  const snapshot = getRequiredModsSnapshot()
+  if (!snapshot.revision) throw createError({ statusCode: 503, statusMessage: '必需模组清单尚未发布' })
+  return { revision: snapshot.revision, minecraft: snapshot.minecraft, mods: snapshot.entries.filter(entry => !entry.excluded && entry.name !== 'youzaiworldcore' && hasRequiredModDownloads(entry)) }
 }
