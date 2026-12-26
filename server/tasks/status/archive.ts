@@ -7,8 +7,13 @@ export default defineTask({
   },
   async run() {
     const snapshot = await getStatusSnapshot()
+    if (Object.keys(snapshot.errors).length) {
+      console.warn('[status:archive] 状态同步存在异常', {
+        node: snapshot.node?.status, minecraft: snapshot.minecraft?.status, errors: snapshot.errors,
+      })
+    }
     return {
-      result: snapshot.stale ? 'stale' : 'ok',
+      result: snapshot.stale ? 'stale' : Object.keys(snapshot.errors).length ? 'partial' : 'ok',
       generatedAt: snapshot.generatedAt,
     }
   },

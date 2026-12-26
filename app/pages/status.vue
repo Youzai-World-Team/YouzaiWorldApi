@@ -1,45 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { isAvailableStatus, type AvailabilityPoint } from '#shared/status'
+import { serverStatusLabel, serverStatusTone, statusAfterRequestFailure, type StatusSnapshot } from '#shared/admin-status'
 
 useHead({ title: '服务器状态' })
-
-interface StatusNode {
-  nickname: string
-  timestamp: number
-  system: {
-    type: string
-    cpuUsage: number
-    memUsage: number
-  }
-}
-
-interface MinecraftStatus {
-  online: boolean
-  host: string
-  port: number
-  players?: { online: number; max: number }
-  version?: string
-  protocol?: number | string
-  delay?: number
-  error?: string
-}
-
-interface AvailabilityPoint {
-  time: number
-  status: 'online' | 'offline'
-}
-
-interface StatusSnapshot {
-  generatedAt: number
-  refreshAfterMs: number
-  nodeName: string
-  minecraftAddress: string
-  node: StatusNode | null
-  minecraft: MinecraftStatus | null
-  history: AvailabilityPoint[]
-  errors: Partial<Record<'node' | 'minecraft' | 'history' | 'storage' | 'worker', string>>
-  stale?: boolean
-}
 
 const MAX_HISTORY_POINTS = 96
 const DEFAULT_REFRESH_MS = 5 * 60 * 1000
@@ -52,13 +16,13 @@ let disposed = false
 
 const node = computed(() => snapshot.value?.node || null)
 const minecraft = computed(() => snapshot.value?.minecraft || null)
-const history = computed(() => snapshot.value?.history || [])
+const history = computed(() => snapshot.value?.minecraftHistory || [])
+const nodeHistory = computed(() => snapshot.value?.history || [])
+const nodeOnline = computed(() => isAvailableStatus(node.value?.status))
+const nodeLabel = computed(() => serverStatusLabel(node.value?.status, node.value?.stale))
+const minecraftLabel = computed(() => serverStatusLabel(minecraft.value?.status, minecraft.value?.stale))
 const emptyHistoryPoints = computed(() => Math.max(MAX_HISTORY_POINTS - history.value.length, 0))
-const availability = computed(() => {
-  if (!history.value.length) return null
-  const online = history.value.filter((point) => point.status === 'online').length
-  return (online / history.value.length) * 100
-})
+const availability = computed(() => snapshot.value?.availability.minecraft.onlinePercent ?? null)
 const availabilityTone = computed(() => {
   if (availability.value === null) return 'neutral'
   if (availability.value <= 20) return 'error'
@@ -98,7 +62,7 @@ function delayTone(delay?: number): string {
 }
 
 function historyTitle(point: AvailabilityPoint): string {
-  return `${formatTime(point.time)} · ${point.status === 'online' ? '在线' : '离线'}`
+  return `${formatTime(point.time)} · ${point.status === 'online' ? '在线' : point.status === 'offline' ? '离线' : '状态未知'}`
 }
 
 function scheduleRefresh(delay = snapshot.value?.refreshAfterMs || DEFAULT_REFRESH_MS) {
@@ -117,6 +81,7 @@ async function loadStatus() {
     snapshot.value = await $fetch<StatusSnapshot>('/api/admin/status')
   } catch (error: any) {
     requestError.value = error?.data?.statusMessage || error?.statusMessage || '状态数据加载失败'
+    snapshot.value = statusAfterRequestFailure(snapshot.value, requestError.value)
   } finally {
     loading.value = false
     refreshing.value = false
@@ -175,16 +140,16 @@ onBeforeUnmount(() => {
       <div class="details-section">
         <div class="stat-grid status-summary">
           <section class="card stat-card">
-            <span class="stat-icon" :class="node ? 'tone-success' : 'tone-error'"><md-icon>dns</md-icon></span>
+            <span class="stat-icon" :class="`tone-${serverStatusTone(node?.status, node?.stale)}`"><md-icon>dns</md-icon></span>
             <span>
-              <strong class="stat-value">{{ node ? '在线' : '不可用' }}</strong>
+              <strong class="stat-value">{{ nodeLabel }}</strong>
               <span class="stat-label">{{ snapshot?.nodeName || 'EQAD-003' }}</span>
             </span>
           </section>
           <section class="card stat-card">
-            <span class="stat-icon" :class="minecraft?.online ? 'tone-success' : 'tone-error'"><md-icon>sports_esports</md-icon></span>
+            <span class="stat-icon" :class="`tone-${serverStatusTone(minecraft?.status, minecraft?.stale)}`"><md-icon>sports_esports</md-icon></span>
             <span>
-              <strong class="stat-value">{{ minecraft ? (minecraft.online ? '在线' : '离线') : '不可用' }}</strong>
+              <strong class="stat-value">{{ minecraftLabel }}</strong>
               <span class="stat-label">{{ snapshot?.minecraftAddress || 'play.mcyzw.top:25703' }}</span>
             </span>
           </section>
@@ -192,7 +157,7 @@ onBeforeUnmount(() => {
             <span class="stat-icon" :class="`tone-${availabilityTone}`"><md-icon>monitor_heart</md-icon></span>
             <span>
               <strong class="stat-value">{{ formatPercent(availability) }}</strong>
-              <span class="stat-label">24 小时在线率</span>
+              <span class="stat-label">24 小时游戏在线率</span>
             </span>
           </section>
         </div>
@@ -200,12 +165,12 @@ onBeforeUnmount(() => {
         <section class="card details-card">
           <div class="section-heading">
             <h2 class="card-title">机器状态</h2>
-            <span class="status-chip" :class="node ? 'status-chip--online' : 'status-chip--offline'">
-              <i></i>{{ node ? '在线' : '不可用' }}
+            <span class="status-chip" :class="node?.stale && nodeOnline ? 'status-chip--stale' : nodeOnline ? 'status-chip--online' : node?.status === 'outage' ? 'status-chip--offline' : 'status-chip--unknown'">
+              <i></i>{{ nodeLabel }}
             </span>
           </div>
 
-          <div v-if="node" class="machine-grid">
+          <div v-if="node && nodeOnline" class="machine-grid">
             <div class="metric-block">
               <div class="metric-label"><span>CPU 使用率</span><strong>{{ cpuUsage.toFixed(1) }}%</strong></div>
               <div class="metric-track" role="progressbar" aria-label="CPU 使用率" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="cpuUsage">
@@ -230,8 +195,8 @@ onBeforeUnmount(() => {
 
           <div class="section-heading game-heading">
             <h2 class="card-title">Minecraft 服务</h2>
-            <span class="status-chip" :class="minecraft?.online ? 'status-chip--online' : 'status-chip--offline'">
-              <i></i>{{ minecraft ? (minecraft.online ? '在线' : '离线') : '不可用' }}
+            <span class="status-chip" :class="minecraft?.stale && minecraft.online ? 'status-chip--stale' : minecraft?.online ? 'status-chip--online' : minecraft?.status === 'outage' ? 'status-chip--offline' : 'status-chip--unknown'">
+              <i></i>{{ minecraftLabel }}
             </span>
           </div>
 
@@ -245,12 +210,14 @@ onBeforeUnmount(() => {
             <md-icon>sports_esports</md-icon>
             <span>{{ minecraft?.error || snapshot?.errors.minecraft || 'Minecraft 状态暂不可用' }}</span>
           </div>
+          <p v-if="minecraft?.lastSuccessAt" class="updated-at">最近成功观测：{{ formatTime(minecraft.lastSuccessAt) }}</p>
+          <p v-if="minecraft?.probeTarget" class="updated-at">检测目标：{{ minecraft.probeTarget }}{{ minecraft.probePhase ? ` · ${minecraft.probePhase}` : '' }}</p>
         </section>
       </div>
 
       <section class="card history-card">
         <div class="section-heading">
-          <h2 class="card-title">最近 24 小时</h2>
+          <h2 class="card-title">最近 24 小时 · Minecraft</h2>
           <strong class="availability-value" :class="`availability-value--${availabilityTone}`">{{ formatPercent(availability) }}</strong>
         </div>
 
@@ -260,7 +227,7 @@ onBeforeUnmount(() => {
             v-for="point in history"
             :key="`${point.time}-${point.status}`"
             class="history-segment"
-            :class="point.status === 'online' ? 'history-segment--online' : 'history-segment--offline'"
+            :class="`history-segment--${point.status}`"
             :title="historyTitle(point)"
           ></span>
         </div>
@@ -268,11 +235,20 @@ onBeforeUnmount(() => {
           {{ snapshot?.errors.history || '暂无历史状态数据' }}
         </EmptyState>
 
+        <p class="updated-at">监控覆盖率 {{ formatPercent(snapshot?.availability.minecraft.coveragePercent ?? null) }}；状态未知不计为离线。</p>
+        <div class="section-heading">
+          <h2 class="card-title">最近 24 小时 · 运行节点</h2>
+          <strong>{{ formatPercent(snapshot?.availability.node.onlinePercent ?? null) }}</strong>
+        </div>
+        <div v-if="nodeHistory.length" class="history-chart" role="img" aria-label="最近 24 小时节点状态">
+          <span v-for="point in nodeHistory" :key="point.time" class="history-segment" :class="`history-segment--${point.status}`" :title="historyTitle(point)"></span>
+        </div>
+        <p class="updated-at">节点监控覆盖率 {{ formatPercent(snapshot?.availability.node.coveragePercent ?? null) }}</p>
         <div v-if="history.length" class="history-axis"><span>24 小时前</span><span>12 小时前</span><span>现在</span></div>
         <div v-if="history.length" class="history-legend">
           <span><i class="legend-online"></i>在线</span>
           <span><i class="legend-offline"></i>离线</span>
-          <span><i class="legend-empty"></i>无数据</span>
+          <span><i class="legend-empty"></i>未知 / 无数据</span>
         </div>
       </section>
     </template>
@@ -428,6 +404,11 @@ onBeforeUnmount(() => {
   border-radius: 50%;
 }
 
+.status-chip--stale { color: var(--act-warning); background: color-mix(in srgb, var(--act-warning) 12%, transparent); }
+.status-chip--stale i { background: currentColor; }
+.status-chip--unknown { color: var(--md-sys-color-on-surface-variant); background: var(--md-sys-color-surface-container); }
+.status-chip--unknown i { background: currentColor; }
+
 .status-chip--online {
   color: var(--act-success);
   background: color-mix(in srgb, var(--act-success) 12%, transparent);
@@ -563,6 +544,7 @@ onBeforeUnmount(() => {
 
 .history-segment--online { background: var(--act-success); }
 .history-segment--offline { background: var(--act-error); }
+.history-segment--unknown,
 .history-segment--empty { background: var(--md-sys-color-outline-variant); opacity: 0.55; }
 
 .history-axis {

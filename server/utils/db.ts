@@ -1,4 +1,5 @@
 import { hasRequiredModDownloads } from '#shared/required-mods'
+import { aggregateAvailabilityPoints, availabilityState, summarizeAvailability } from '#shared/status'
 import type { RequiredModEntry, RequiredModsSnapshot, RequiredModsDraft } from '#shared/required-mods'
 import { DatabaseSync } from 'node:sqlite'
 import { normalizeGameChatBatch, type GameChatRecord, type GameChatGroup } from '#shared/game-chat'
@@ -1011,31 +1012,25 @@ export function saveStatusHistorySamples(samples: StatusHistorySampleInput[]): n
   return saved
 }
 
-export function getStatusHistoryPoints(fromTime = 0, max = 96): { time: number; status: 'online' | 'offline' }[] {
-  const limit = Number.isFinite(Number(max)) ? Math.max(0, Math.trunc(Number(max))) : 96
-  if (!limit) return []
+export function getStatusHistoryData(fromTime = Date.now() - 24 * 60 * 60 * 1000, max = 96, now = Date.now()) {
   const rows = all(`
-    SELECT captured_at, node_status
+    SELECT captured_at, node_status, minecraft_status
     FROM status_history
-    WHERE captured_at >= ?
+    WHERE captured_at >= ? AND captured_at <= ?
     ORDER BY captured_at ASC
-  `, Math.max(0, Number(fromTime) || 0))
-  const points = rows
-    .map((row) => ({
-      time: Number(row.captured_at),
-      status: ['operational', 'degraded'].includes(String(row.node_status)) ? 'online' as const : 'offline' as const,
-    }))
-    .filter((point) => Number.isFinite(point.time) && point.time > 0)
-  if (points.length <= limit) return points
-  return Array.from({ length: limit }, (_, index) => {
-    const start = Math.floor(index * points.length / limit)
-    const end = Math.floor((index + 1) * points.length / limit)
-    const bucket = points.slice(start, Math.max(start + 1, end))
-    return {
-      time: bucket[bucket.length - 1]!.time,
-      status: bucket.some((point) => point.status === 'offline') ? 'offline' as const : 'online' as const,
-    }
-  })
+  `, Math.max(0, Number(fromTime) || 0), now)
+  const node = rows.map((row) => ({ time: Number(row.captured_at), status: availabilityState(row.node_status) }))
+  const minecraft = rows.map((row) => ({ time: Number(row.captured_at), status: availabilityState(row.minecraft_status) }))
+  const expected = Math.ceil((now - fromTime) / (5 * 60 * 1000))
+  return {
+    history: aggregateAvailabilityPoints(node, max, { from: fromTime, to: now }),
+    minecraftHistory: aggregateAvailabilityPoints(minecraft, max, { from: fromTime, to: now }),
+    availability: { node: summarizeAvailability(node, expected), minecraft: summarizeAvailability(minecraft, expected) },
+  }
+}
+
+export function getStatusHistoryPoints(fromTime = 0, max = 96) {
+  return getStatusHistoryData(fromTime, max).history
 }
 
 export function getStatusHistoryStats(): StatusHistoryStats {

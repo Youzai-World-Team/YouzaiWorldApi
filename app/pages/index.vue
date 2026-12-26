@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { serverStatusLabel, serverStatusTone, statusAfterRequestFailure, type StatusSnapshot } from '#shared/admin-status'
+import { isAvailableStatus } from '#shared/status'
 import { ADMIN_PAGE_DEFINITIONS, adminPageKeyForPath } from '#shared/admin-page-permissions'
 
 definePageMeta({ layout: false })
@@ -31,18 +33,6 @@ interface AdminPresence {
   lastSeenAt: number
   isCurrent: boolean
 }
-interface AvailabilityPoint { time: number; status: 'online' | 'offline' }
-interface StatusSnapshot {
-  generatedAt: number
-  refreshAfterMs: number
-  nodeName: string
-  minecraftAddress: string
-  node: { nickname: string; timestamp: number; system: { type: string; cpuUsage: number; memUsage: number } } | null
-  minecraft: { online: boolean; host: string; port: number; players?: { online: number; max: number }; version?: string; delay?: number; error?: string } | null
-  history: AvailabilityPoint[]
-  errors: Partial<Record<'node' | 'minecraft' | 'history' | 'storage' | 'worker', string>>
-  stale?: boolean
-}
 interface Metric { key: string; label: string; value: string; detail: string; icon: string; tone: Tone; to: string }
 interface AttentionItem { key: string; title: string; detail: string; icon: string; tone: Tone; to?: string }
 interface TimelineEvent { id: string; title: string; detail: string; time: number; icon: string; tone: Tone; to?: string }
@@ -70,6 +60,7 @@ const lastRefreshedAt = ref(0)
 const { showToast } = useToast()
 const access = useAdminAccess()
 const domainMailUnread = useDomainMailUnread()
+let statusRefreshTimer: ReturnType<typeof setInterval> | undefined
 let presenceRefreshTimer: ReturnType<typeof setInterval> | undefined
 let presenceHeartbeatTimer: ReturnType<typeof setInterval> | undefined
 
@@ -145,36 +136,20 @@ const activityOverviewItems = computed(() => [
 
 const cpuUsage = computed(() => usagePercent(statusSnapshot.value?.node?.system.cpuUsage))
 const memoryUsage = computed(() => usagePercent(statusSnapshot.value?.node?.system.memUsage))
-const availability = computed(() => {
-  const history = statusSnapshot.value?.history || []
-  return history.length ? history.filter((point) => point.status === 'online').length / history.length * 100 : null
-})
+const availability = computed(() => statusSnapshot.value?.availability.minecraft.onlinePercent ?? null)
 const playerCapacity = computed(() => {
   const players = statusSnapshot.value?.minecraft?.players
   return players?.max ? Math.min(100, Math.max(0, players.online / players.max * 100)) : 0
 })
-const recentAvailability = computed(() => (statusSnapshot.value?.history || []).slice(-48))
+const recentAvailability = computed(() => (statusSnapshot.value?.minecraftHistory || []).slice(-48))
 const statusSourceErrors = computed(() => Object.values(statusSnapshot.value?.errors || {}).filter(Boolean) as string[])
-const serverTone = computed<Tone>(() => {
-  if (statusLoading.value && !statusSnapshot.value) return 'neutral'
-  if (statusSnapshot.value?.stale) return 'warning'
-  if (statusSnapshot.value?.minecraft?.online) return 'success'
-  if (statusError.value || statusSnapshot.value?.minecraft?.online === false) return 'error'
-  return 'neutral'
-})
-const serverLabel = computed(() => {
-  if (statusLoading.value && !statusSnapshot.value) return '正在检查'
-  if (statusSnapshot.value?.stale) return '显示最近数据'
-  if (statusSnapshot.value?.minecraft?.online) return '服务器在线'
-  if (statusSnapshot.value?.minecraft?.online === false) return '服务器离线'
-  if (statusError.value) return '状态不可用'
-  return '等待状态数据'
-})
+const serverTone = computed<Tone>(() => serverStatusTone(statusSnapshot.value?.minecraft?.status, statusSnapshot.value?.minecraft?.stale))
+const serverLabel = computed(() => statusLoading.value && !statusSnapshot.value ? '正在检查' : serverStatusLabel(statusSnapshot.value?.minecraft?.status, statusSnapshot.value?.minecraft?.stale))
 const serverDetail = computed(() => {
   const minecraft = statusSnapshot.value?.minecraft
   if (minecraft?.online) {
     const detail = `${minecraft.version || 'Minecraft'} · ${statusSnapshot.value?.minecraftAddress || ''}`
-    return statusSnapshot.value?.stale ? `状态 Worker 暂不可用 · ${detail}` : detail
+    return minecraft.stale ? `最近成功观测 · ${detail}` : detail
   }
   return minecraft?.error || statusError.value || statusSnapshot.value?.minecraftAddress || '尚未获取 Minecraft 服务状态'
 })
@@ -183,9 +158,9 @@ const serverFacts = computed(() => {
   return [
     { label: '在线玩家', value: minecraft?.players ? `${minecraft.players.online} / ${minecraft.players.max}` : '—', icon: 'groups' },
     { label: '网络延迟', value: Number.isFinite(minecraft?.delay) ? `${Math.round(Number(minecraft?.delay))} ms` : '—', icon: 'network_ping' },
-    { label: '节点 CPU', value: statusSnapshot.value?.node ? `${cpuUsage.value.toFixed(0)}%` : '—', icon: 'memory' },
-    { label: '节点内存', value: statusSnapshot.value?.node ? `${memoryUsage.value.toFixed(0)}%` : '—', icon: 'developer_board' },
-    { label: '近期可用性', value: availability.value === null ? '—' : `${availability.value.toFixed(1)}%`, icon: 'monitor_heart' },
+    { label: '节点 CPU', value: isAvailableStatus(statusSnapshot.value?.node?.status) ? `${cpuUsage.value.toFixed(0)}%` : '—', icon: 'memory' },
+    { label: '节点内存', value: isAvailableStatus(statusSnapshot.value?.node?.status) ? `${memoryUsage.value.toFixed(0)}%` : '—', icon: 'developer_board' },
+    { label: '游戏在线率', value: availability.value === null ? '—' : `${availability.value.toFixed(1)}%`, icon: 'monitor_heart' },
   ]
 })
 
@@ -206,7 +181,7 @@ const dashboardMetrics = computed<Metric[]>(() => {
 const healthMeters = computed<HealthMeter[]>(() => {
   const meters: HealthMeter[] = []
   if (canView('status') && availability.value !== null) meters.push({ key: 'availability', label: '服务可用性', value: availability.value, display: `${availability.value.toFixed(1)}%`, tone: availability.value >= 95 ? 'success' : availability.value >= 80 ? 'warning' : 'error' })
-  if (canView('status') && statusSnapshot.value?.node) {
+  if (canView('status') && isAvailableStatus(statusSnapshot.value?.node?.status)) {
     const resourceUsage = Math.max(cpuUsage.value, memoryUsage.value)
     meters.push({ key: 'node-resource', label: '节点资源占用', value: resourceUsage, display: `CPU ${cpuUsage.value.toFixed(0)}% · 内存 ${memoryUsage.value.toFixed(0)}%`, tone: resourceUsage >= 85 ? 'warning' : resourceUsage >= 70 ? 'info' : 'success' })
   }
@@ -239,7 +214,7 @@ const attentionItems = computed<AttentionItem[]>(() => {
   }
   if (canView('status')) {
     if (statusError.value) items.push({ key: 'status-request', title: '状态接口不可用', detail: statusError.value, icon: 'cloud_off', tone: 'error', to: '/status' })
-    else if (statusSnapshot.value?.minecraft?.online === false) items.push({ key: 'minecraft-offline', title: 'Minecraft 服务离线', detail: statusSnapshot.value.minecraft.error || '服务未响应', icon: 'dns', tone: 'error', to: '/status' })
+    else if (statusSnapshot.value?.minecraft?.status === 'outage') items.push({ key: 'minecraft-offline', title: 'Minecraft 服务离线', detail: statusSnapshot.value.minecraft.error || '服务未响应', icon: 'dns', tone: 'error', to: '/status' })
     if (statusSourceErrors.value.length) items.push({ key: 'status-source', title: '部分监控源异常', detail: statusSourceErrors.value.join('；'), icon: 'warning', tone: 'warning', to: '/status' })
     if (cpuUsage.value >= 85 || memoryUsage.value >= 85) {
       const detail = [cpuUsage.value >= 85 ? `CPU ${cpuUsage.value.toFixed(0)}%` : '', memoryUsage.value >= 85 ? `内存 ${memoryUsage.value.toFixed(0)}%` : ''].filter(Boolean).join(' · ')
@@ -282,7 +257,10 @@ async function loadStatus() {
   statusLoading.value = true
   statusError.value = ''
   try { statusSnapshot.value = await $fetch<StatusSnapshot>('/api/admin/status') }
-  catch (error: any) { statusError.value = error?.data?.statusMessage || error?.statusMessage || '服务器状态加载失败' }
+  catch (error: any) {
+    statusError.value = error?.data?.statusMessage || error?.statusMessage || '服务器状态加载失败'
+    statusSnapshot.value = statusAfterRequestFailure(statusSnapshot.value, statusError.value)
+  }
   finally { statusLoading.value = false }
 }
 
@@ -341,7 +319,7 @@ async function heartbeatDashboardPresence() {
 }
 
 function onDashboardVisibilityChange() {
-  if (!document.hidden) heartbeatDashboardPresence()
+  if (!document.hidden) { void heartbeatDashboardPresence(); void loadStatus() }
 }
 
 onMounted(async () => {
@@ -350,12 +328,14 @@ onMounted(async () => {
   catch { showToast('后台权限信息加载失败', 'error') }
   await heartbeatDashboardPresence()
   await loadDashboard()
+  statusRefreshTimer = window.setInterval(() => { if (!document.hidden) void loadStatus() }, 60_000)
   presenceRefreshTimer = window.setInterval(refreshOnlineAdmins, 15_000)
   presenceHeartbeatTimer = window.setInterval(heartbeatDashboardPresence, 25_000)
   document.addEventListener('visibilitychange', onDashboardVisibilityChange)
 })
 
 onBeforeUnmount(() => {
+  if (statusRefreshTimer !== undefined) window.clearInterval(statusRefreshTimer)
   if (presenceRefreshTimer !== undefined) window.clearInterval(presenceRefreshTimer)
   if (presenceHeartbeatTimer !== undefined) window.clearInterval(presenceHeartbeatTimer)
   document.removeEventListener('visibilitychange', onDashboardVisibilityChange)
@@ -398,7 +378,7 @@ onBeforeUnmount(() => {
           <div v-for="fact in serverFacts" :key="fact.label" class="server-fact"><md-icon>{{ fact.icon }}</md-icon><span><small>{{ fact.label }}</small><strong>{{ fact.value }}</strong></span></div>
         </div>
         <div v-if="recentAvailability.length" class="availability-strip" aria-label="近期节点可用性">
-          <span v-for="point in recentAvailability" :key="point.time" :class="`availability-point availability-point--${point.status}`" :title="`${formatTime(point.time)} · ${point.status === 'online' ? '在线' : '离线'}`"></span>
+          <span v-for="point in recentAvailability" :key="point.time" :class="`availability-point availability-point--${point.status}`" :title="`${formatTime(point.time)} · ${point.status === 'online' ? '在线' : point.status === 'offline' ? '离线' : '状态未知'}`"></span>
         </div>
       </section>
 
@@ -566,7 +546,8 @@ onBeforeUnmount(() => {
 .server-fact span { min-width: 0; display: grid; gap: 2px; } .server-fact small { color: var(--md-sys-color-on-surface-variant); font-size: 10px; }
 .server-fact strong { overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .availability-strip { height: 7px; display: flex; gap: 2px; padding: 0 16px 3px; }
-.availability-point { min-width: 2px; flex: 1; border-radius: 1px; } .availability-point--online { background: var(--act-success); } .availability-point--offline { background: var(--act-error); }
+.availability-point { min-width: 2px; flex: 1; border-radius: 1px; } .availability-point--online { background: var(--act-success); } .availability-point--unknown { background: var(--md-sys-color-outline-variant); }
+.availability-point--offline { background: var(--act-error); }
 
 .metric-strip { grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); }
 .metric-item { min-width: 0; min-height: 108px; display: flex; align-items: center; gap: 12px; padding: 16px; border-right: 1px solid var(--md-sys-color-outline-variant); color: inherit; text-decoration: none; transition: background-color 160ms ease; }

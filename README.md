@@ -130,6 +130,10 @@
 - API 服务端每 5 分钟主动同步，`GET /api/admin/status` 也会补偿同步当前样本和历史到本地 SQLite `status_history`；可在「站点设置」清除长期历史，清除时间水位会阻止旧样本被再次导入；
 - `YZWC_STATUS_WORKER_URL` 可用于部署环境覆盖 Worker 地址（默认值见 `.env.example`）。
 
+后台保留在线、响应较慢、离线、未知四态。节点和 Minecraft 分别展示最近 24 小时历史、原始样本在线率和监控覆盖率；未知不计为离线。Worker 短期复用的旧状态会显示成功时间，`observed` 中的原始失败用于归档。仪表盘每分钟复测，状态请求持续失败超过六分钟会撤下旧在线判定。只读接口禁止缓存，当前与历史并发获取，并发刷新共用一次请求。
+
+隔离验证：`node scripts/check-status.mjs`，使用内存 SQLite，不启动 Nuxt、不访问运行期数据或网络；构建仍使用 `pnpm build`。配套 Worker 需要应用 `0002_status_last_success.sql` 后先行发布，官网同步更新未知状态展示。
+
 ### 9. 自动部署
 
 - 发布 GitHub Release 后 CI 自动：`pnpm install --frozen-lockfile` → `pnpm build` → 压缩 `.output` → `POST /api/deploy`（`X-Deploy-Token`，timingSafeEqual 比对）
