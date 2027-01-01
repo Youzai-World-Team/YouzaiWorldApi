@@ -28,6 +28,7 @@ export function pageKeyForApi(path: string): string | undefined {
   if (path.startsWith('/api/admin/game-cosmetics')) return 'game-cosmetics'
   if (path.startsWith('/api/admin/game-titles')) return 'game-titles'
   if (path.startsWith('/api/admin/domain-mails')) return 'domain-mail'
+  if (path.startsWith('/api/admin/feedback')) return 'feedback'
   if (path.startsWith('/api/admin/mails')) return 'mail'
   if (path.startsWith('/api/admin/chat')) return 'chat'
   if (path.startsWith('/api/admin/game-chat')) return 'chat'

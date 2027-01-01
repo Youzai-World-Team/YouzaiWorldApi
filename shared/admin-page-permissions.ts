@@ -71,6 +71,7 @@ export const ADMIN_PAGE_DEFINITIONS: AdminPageDefinition[] = [
   { key: 'game-maps', label: '服务器地图', route: '/game-maps', icon: 'map', defaultLevel: 'view', readOnly: true, maxNonOwnerLevel: 'view' },
   { key: 'game-cosmetics', label: '账户装扮', route: '/game-cosmetics', icon: 'checkroom', defaultLevel: 'edit' },
   { key: 'game-titles', label: '玩家称号', route: '/game-titles', icon: 'military_tech', defaultLevel: 'edit' },
+  { key: 'feedback', label: '问题反馈', route: '/feedback', icon: 'support_agent', defaultLevel: 'hidden' },
   { key: 'mail', label: '服内邮件', route: '/mail', icon: 'mail', defaultLevel: 'edit' },
   { key: 'domain-mail', label: '域名邮件', route: '/domain-mail', icon: 'alternate_email', defaultLevel: 'edit' },
   {
@@ -113,6 +114,7 @@ export const ADMIN_NAVIGATION_ORDER = [
   'game-cosmetics',
   'game-titles',
   'chat',
+  'feedback',
   'mail',
   'domain-mail',
   'donors',

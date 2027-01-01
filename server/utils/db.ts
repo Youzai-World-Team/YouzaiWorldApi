@@ -1,6 +1,8 @@
 import { hasRequiredModDownloads } from '#shared/required-mods'
 import { aggregateAvailabilityPoints, availabilityState, summarizeAvailability } from '#shared/status'
 import type { RequiredModEntry, RequiredModsSnapshot, RequiredModsDraft } from '#shared/required-mods'
+import type { FeedbackReport, FeedbackSummary, FeedbackDetail, FeedbackDelivery } from '#shared/feedback'
+import type { FeedbackFile } from './feedback'
 import { DatabaseSync } from 'node:sqlite'
 import { normalizeGameChatBatch, type GameChatRecord, type GameChatGroup } from '#shared/game-chat'
 import { DEFAULT_CORE_ANNOUNCEMENT, validateCoreAnnouncementContent, type CoreAnnouncement, type CoreAnnouncementContent,
@@ -198,6 +200,30 @@ db.exec(`
     created_at INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS feedback (
+    ticket TEXT PRIMARY KEY,
+    digest TEXT UNIQUE NOT NULL,
+    created INTEGER NOT NULL,
+    report TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS feedback_created ON feedback(created DESC);
+  CREATE TABLE IF NOT EXISTS feedback_files (
+    id INTEGER PRIMARY KEY,
+    ticket TEXT NOT NULL REFERENCES feedback(ticket) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    log INTEGER NOT NULL,
+    data BLOB NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS feedback_files_ticket ON feedback_files(ticket);
+  CREATE TABLE IF NOT EXISTS feedback_updates (
+    id INTEGER PRIMARY KEY,
+    ticket TEXT NOT NULL REFERENCES feedback(ticket) ON DELETE CASCADE,
+    created INTEGER NOT NULL,
+    author TEXT NOT NULL,
+    message TEXT NOT NULL,
+    delivery TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS feedback_updates_ticket ON feedback_updates(ticket);
   CREATE TABLE IF NOT EXISTS game_accounts (
     username_lower TEXT PRIMARY KEY,
     username TEXT NOT NULL,
@@ -6541,4 +6567,84 @@ export function listPublicRequiredMods() {
   const snapshot = getRequiredModsSnapshot()
   if (!snapshot.revision) throw createError({ statusCode: 503, statusMessage: '必需模组清单尚未发布' })
   return { revision: snapshot.revision, minecraft: snapshot.minecraft, mods: snapshot.entries.filter(entry => !entry.excluded && entry.name !== 'youzaiworldcore' && hasRequiredModDownloads(entry)) }
+}
+
+// ===== 客户端问题反馈 =====
+export function createFeedback(report: FeedbackReport, files: FeedbackFile[], digest: string): string {
+  const ticket = 'YZ-' + randomBytes(8).toString('hex').toUpperCase()
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const existing = get('SELECT ticket FROM feedback WHERE digest = ?', digest)
+    if (!existing) {
+      run('INSERT INTO feedback VALUES (?, ?, ?, ?)', ticket, digest, Date.now(), JSON.stringify(report))
+      for (const file of files) {
+        run('INSERT INTO feedback_files(ticket, name, log, data) VALUES (?, ?, ?, ?)',
+          ticket, file.name, Number(file.log), file.data)
+      }
+    }
+    db.exec('COMMIT')
+    return existing ? String(existing.ticket) : ticket
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+export function listFeedback(query: Record<string, unknown>) {
+  const page = Math.max(1, Math.min(1000000, Math.floor(Number(query.page) || 1)))
+  const search = String(query.search ?? '').trim().slice(0, 64).toLowerCase()
+  const where = "WHERE instr(lower(ticket), ?) OR instr(lower(json_extract(report, '$.username')), ?)"
+  const total = Number(get('SELECT count(*) AS total FROM feedback ' + where, search, search)?.total)
+  const items = all(`SELECT ticket, created, json_extract(report, '$.username') AS username,
+    substr(json_extract(report, '$.description'), 1, 90) AS summary,
+    (SELECT count(*) FROM feedback_updates u WHERE u.ticket = feedback.ticket) AS updates
+    FROM feedback ${where} ORDER BY created DESC, rowid DESC LIMIT 20 OFFSET ?`, search, search, (page - 1) * 20)
+  return { items: items as unknown as FeedbackSummary[], total, page }
+}
+
+function feedbackRecipient(report: FeedbackReport): string | null {
+  if (!report.notify) return null
+  const account = getGameAccount(report.username)
+  if (!account?.email || account.uuid?.toLowerCase() !== report.uuid) return null
+  return account.email
+}
+
+export function getFeedback(ticket: string): FeedbackDetail {
+  const row = get('SELECT report, created FROM feedback WHERE ticket = ?', ticket)
+  if (!row) throw createError({ statusCode: 404, statusMessage: '工单不存在' })
+  const report: FeedbackReport = JSON.parse(String(row.report))
+  const files = all('SELECT id, name, length(data) AS size, log FROM feedback_files WHERE ticket = ? ORDER BY id', ticket)
+    .map(f => ({ id: Number(f.id), name: String(f.name), size: Number(f.size), log: !!f.log }))
+  const history = all('SELECT created, author, message, delivery FROM feedback_updates WHERE ticket = ? ORDER BY id DESC', ticket)
+  return { ...report, ticket, created: Number(row.created), contactable: !!feedbackRecipient(report),
+    files, history: history as unknown as FeedbackDetail['history'] }
+}
+
+export function feedbackFile(ticket: string, id: number) {
+  const row = get('SELECT name, data FROM feedback_files WHERE ticket = ? AND id = ?', ticket, id)
+  if (!row) throw createError({ statusCode: 404, statusMessage: '文件不存在' })
+  return { name: String(row.name), data: Buffer.from(row.data as Uint8Array) }
+}
+
+export async function addFeedbackUpdate(ticket: string, author: string, text: unknown,
+  deliver: (address: string, message: string) => Promise<void>): Promise<FeedbackDelivery> {
+  if (typeof text !== 'string' || !text.trim() || [...text].length > 2000 || text.includes('\0')) {
+    throw createError({ statusCode: 400, statusMessage: '请填写 1 至 2000 字的处理进展' })
+  }
+  const report = getFeedback(ticket)
+  const address = feedbackRecipient(report)
+  const message = text.trim()
+  let delivery: FeedbackDelivery = !report.notify ? 'declined' : address ? 'sending' : 'unavailable'
+  const { lastInsertRowid } = run(`INSERT INTO feedback_updates(ticket, created, author, message, delivery)
+    VALUES (?, ?, ?, ?, ?)`, ticket, Date.now(), author, message, delivery)
+  if (address) {
+    try {
+      await deliver(requireEmailAddress(address), message)
+      delivery = 'sent'
+    } catch {
+      delivery = 'failed'
+    }
+    run('UPDATE feedback_updates SET delivery = ? WHERE id = ?', delivery, lastInsertRowid)
+  }
+  return delivery
 }

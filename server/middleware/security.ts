@@ -1,3 +1,5 @@
+import { FEEDBACK_UPLOAD_LIMIT } from '#shared/feedback'
+
 const TRUSTED_WEB_ORIGINS = new Set(['https://mcyzw.top', 'https://www.mcyzw.top', 'https://api.mcyzw.top'])
 const LOCAL_DEVELOPMENT_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
@@ -56,7 +58,9 @@ export default defineEventHandler((event) => {
   const contentLength = Number(contentLengthHeader || 0)
   // multipart 还包含边界和字段头；实际图片仍由上传接口限制为 2 MiB。
   const path = event.path.split('?')[0] || event.path
-  const maxBytes = path === '/api/admin/required-mods/parse'
+  const maxBytes = path === '/api/feedback'
+    ? FEEDBACK_UPLOAD_LIMIT
+    : path === '/api/admin/required-mods/parse'
     ? 2 * 1024 * 1024 + 64 * 1024
     : path === '/api/upload'
     ? 2 * 1024 * 1024 + 64 * 1024
